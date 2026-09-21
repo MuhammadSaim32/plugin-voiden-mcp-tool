@@ -674,7 +674,17 @@ function buildToolHandler(
     }
     const { filePath, sectionLabel } = resolveRequestLocation(tool, projectRoot)
     const run = await primitives.runVoidFile(filePath, { sectionLabel, env, runtimeVars, activePlugins })
-    return { content: [{ type: 'text' as const, text: JSON.stringify(run.results[0]?.result, null, 2) }] }
+    const result = run.results[0]?.result
+    if (!result) {
+      return { content: [{ type: 'text' as const, text: `Tool "${tool.name}" ran but produced no result.` }], isError: true }
+    }
+    // A request that ran but failed (network error, unresolved variable, non-2xx/3xx)
+    // still returns its full result as content, but flagged so the MCP client
+    // doesn't present it as a normal successful call.
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+      ...(result.success === false ? { isError: true } : {}),
+    }
   }
 }
 

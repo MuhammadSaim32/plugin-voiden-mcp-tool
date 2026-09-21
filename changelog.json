@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.1.4",
+    "date": "21/09/2026",
+    "title": "Fix: Failed Tool Calls Reported as Successful",
+    "changes": {
+      "Fixed": [
+        "A served tool call whose request failed (network error, unresolved variable, or a non-2xx/3xx response) came back to the MCP client as a normal successful call, so agents and client UIs showed OK. The result is now flagged with MCP's isError while still returning the full details, and a call that produced no result is reported as an error too."
+      ]
+    }
+  },
+  {
     "version": "v0.1.3",
     "date": "16/09/2026",
     "title": "Fix: False Incompatible Flag on 2.3.0 Betas",
