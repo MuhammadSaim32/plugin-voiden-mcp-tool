@@ -15,7 +15,7 @@ export const ToolHelp = () => (
         <li>Insert with <code className="bg-accent/10 px-1 rounded text-text">/tool</code> in the same section as an existing request</li>
         <li>Give it a stable <strong>name</strong> — this is what the agent calls it by; renaming later breaks anyone whose agent already relies on it</li>
         <li><strong>Description</strong> is the most important field — it's what the agent reads to decide whether to call this. Reuse text you've already written near the request rather than writing it fresh</li>
-        <li>Add a row per input in <strong>Parameters</strong> — mark each <code className="bg-accent/10 px-1 rounded text-text">source</code> as <code className="bg-accent/10 px-1 rounded text-text">agent</code> (the AI fills it in) or leave it <code className="bg-accent/10 px-1 rounded text-text">environment</code> (comes from your saved settings, the agent never sees it — the default, so a secret can't leak just because someone forgot to flag it)</li>
+        <li>Add a row per input in <strong>Parameters</strong> that the AI should fill in. Every row is visible to the agent — leave secrets like an API key or base URL as a plain <code className="bg-accent/10 px-1 rounded text-text">{'{{ENV_VAR}}'}</code> in the request with no row, and it resolves from your environment instead</li>
         <li>Add at least one row under <strong>Verification</strong> pointing at another request that proves this one works — a tool with no verification requests still shows to agents, just marked "unverified"</li>
       </ol>
     </section>
@@ -25,7 +25,7 @@ export const ToolHelp = () => (
       <p className="text-sm text-comment mb-1">
         <code className="bg-accent/10 px-1 rounded text-text">binds</code> is the literal <code className="bg-accent/10 px-1 rounded text-text">{'{{placeholder}}'}</code> name
         already used somewhere in the request this tool decorates — in the URL, a header, a query param, or the body. A parameter
-        row {'{name: "email", binds: "customer_email", source: "agent"}'} means the request already
+        row {'{name: "email", binds: "customer_email"}'} means the request already
         contains <code className="bg-accent/10 px-1 rounded text-text">{'{{customer_email}}'}</code> somewhere, and the agent's
         <code className="bg-accent/10 px-1 rounded text-text">email</code> argument becomes that placeholder's value at call time.
       </p>

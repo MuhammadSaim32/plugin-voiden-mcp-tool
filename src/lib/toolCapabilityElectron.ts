@@ -73,7 +73,7 @@ interface ToolStatus {
 
 interface ToolValidationIssue {
   tool: ToolDef
-  check: 'unbound-param' | 'unresolved-placeholder' | 'missing-section' | 'duplicate-name' | 'readonly-mutating' | 'dangling-request-reference'
+  check: 'unbound-param' | 'missing-section' | 'duplicate-name' | 'readonly-mutating' | 'dangling-request-reference'
   message: string
 }
 
@@ -244,16 +244,6 @@ async function discoverTools(primitives: ElectronToolPrimitives): Promise<ToolDe
 
 // ─── §1.6-equivalent structural validation ──────────────────────────────
 
-const PLACEHOLDER_RE = /\{\{([^}]+)\}\}/g
-
-function extractPlaceholders(text: string): Set<string> {
-  const found = new Set<string>()
-  const re = new RegExp(PLACEHOLDER_RE.source, 'g')
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) found.add(m[1].trim())
-  return found
-}
-
 /** Every param is agent-supplied at call time (see toolBlocks.ts's
  *  ToolParamDef) — there's no agent present during verification, so this
  *  substitutes each param's own testValue instead, keyed by binds. Mirrors
@@ -325,13 +315,14 @@ async function validateTools(
       }
     }
 
-    // 2. The reverse: a {{token}} in the request that no param declares.
-    const declaredBinds = new Set(tool.params.map((p) => p.binds).filter(Boolean))
-    for (const token of extractPlaceholders(sectionText)) {
-      if (!declaredBinds.has(token)) {
-        flag(tool, 'unresolved-placeholder', `Tool "${tool.name}" request uses "{{${token}}}", which isn't declared as any parameter's "binds" — it can only resolve if it happens to be a real environment variable outside Voiden's knowledge.`)
-      }
-    }
+    // 2. Deliberately NOT checked: a {{token}} in the request that no param
+    // declares. That's exactly how a value meant to stay hidden from the
+    // agent (base URL, API key) is written — a plain {{ENV_VAR}}, or a
+    // {{process.*}} / {{$faker.*}} runtime token — and whether it resolves
+    // depends on the active environment / server env / earlier requests,
+    // none of which is knowable here. A token that really doesn't resolve
+    // still surfaces: live verification fails on it, and so does a real
+    // call (isError). Flagging it used to exclude every such tool (#572).
 
     // 3. A verifies entry pointing at a section that doesn't exist. A file
     // with no request-separators has no real "sections" to disambiguate —

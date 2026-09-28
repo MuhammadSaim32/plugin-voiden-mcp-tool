@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.1.5",
+    "date": "28/09/2026",
+    "title": "Fix: Published Tools Crashing or Being Excluded",
+    "changes": {
+      "Fixed": [
+        "`voiden-mcp --check` and serving no longer crash with \"Cannot find package '@voiden/executors'\".",
+        "Tools that use an environment variable without a param row are no longer excluded (#572).",
+        "The skill and help no longer describe the removed `source: environment` param field."
+      ],
+      "Added": [
+        "Tools using an environment variable the server doesn't define are excluded at startup with a clear message.",
+        "Calling a chained tool too early now tells the agent which tool to call first."
+      ]
+    }
+  },
+  {
     "version": "v0.1.4",
     "date": "21/09/2026",
     "title": "Fix: Failed Tool Calls Reported as Successful",

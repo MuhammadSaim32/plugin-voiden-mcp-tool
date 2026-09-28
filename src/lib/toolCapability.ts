@@ -22,9 +22,10 @@
  * mid-execution is a hazard worth just not having.
  */
 
-import { readFileSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs'
 import { execSync } from 'node:child_process'
-import { join, isAbsolute } from 'node:path'
+import { join, isAbsolute, dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import YAML from 'yaml'
 import { z } from 'zod'
 import type { ZodTypeAny } from 'zod'
@@ -39,10 +40,49 @@ import type { ToolParamDef, ToolVerifyEntry, ToolAnnotations, ToolOnFailure } fr
 // works from CJS at runtime, so lazily load it instead — the same fix
 // simple-assertions' runner.ts already applies to its own ESM-only import,
 // for the same reason. Node caches the module after the first call.
+//
+// A bare `import('@voiden/executors')` resolves relative to THIS file — i.e.
+// ~/.voiden/extensions/voiden-mcp-tool/runner.js — where no node_modules
+// exists, so on a normal install (global/npx @voiden/mcp or voiden-runner)
+// it throws ERR_MODULE_NOT_FOUND. The host process always has it (both
+// depend on it), so fall back to resolving it next to the host's own entry
+// script. Found manually rather than via createRequire().resolve(), which
+// can't resolve an exports map with only an "import" condition.
+function findHostExecutors(): string | undefined {
+  const entry = process.argv[1]
+  if (!entry) return undefined
+  let dir: string
+  try {
+    dir = dirname(realpathSync(entry))
+  } catch {
+    return undefined
+  }
+  for (;;) {
+    const pkgDir = join(dir, 'node_modules', '@voiden', 'executors')
+    if (existsSync(join(pkgDir, 'package.json'))) {
+      const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf-8'))
+      const rel = pkg.exports?.['.']?.import ?? pkg.exports?.['.']?.default ?? pkg.module ?? pkg.main ?? 'index.js'
+      return join(pkgDir, rel)
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
 let parseVoidFileSectionsFn: ((content: string) => { label?: string; blocks: any[] }[]) | undefined
 async function parseVoidFileSections(content: string) {
   if (!parseVoidFileSectionsFn) {
-    ;({ parseVoidFileSections: parseVoidFileSectionsFn } = await import('@voiden/executors'))
+    let mod: any
+    try {
+      mod = await import('@voiden/executors')
+    } catch (err: any) {
+      if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err
+      const hostPath = findHostExecutors()
+      if (!hostPath) throw err
+      mod = await import(pathToFileURL(hostPath).href)
+    }
+    parseVoidFileSectionsFn = mod.parseVoidFileSections
   }
   return parseVoidFileSectionsFn!(content)
 }
@@ -88,7 +128,7 @@ interface ToolStatus {
 
 interface ToolValidationIssue {
   tool: ToolDef
-  check: 'unbound-param' | 'unresolved-placeholder' | 'missing-section' | 'duplicate-name' | 'readonly-mutating' | 'dangling-request-reference'
+  check: 'unbound-param' | 'unresolved-env-variable' | 'missing-section' | 'duplicate-name' | 'readonly-mutating' | 'dangling-request-reference'
   message: string
 }
 
@@ -216,18 +256,42 @@ async function discoverTools(
 
 const PLACEHOLDER_RE = /\{\{([^}]+)\}\}/g
 
-function extractPlaceholders(text: string): Set<string> {
+/** Blocks in a request section that carry documentation, not request data —
+ *  a {{token}} written in a tool's description or a plain docs table is
+ *  never substituted, so it must not count as something the env must fill. */
+const NON_REQUEST_BLOCK_TYPES = new Set(['tool', 'table'])
+
+/** {{tokens}} the server's environment is responsible for filling: not
+ *  bound to a param (the agent fills those), not a runtime {{process.*}}
+ *  value (only exists once an earlier request in the session captures it),
+ *  and not a dynamic {{$faker.*}} / {{$req.*}} / {{$res.*}} expression. */
+function extractEnvPlaceholders(sectionText: string, declaredBinds: Set<string>): Set<string> {
+  let blocks: any[]
+  try {
+    blocks = JSON.parse(sectionText)
+  } catch {
+    return new Set()
+  }
+  const text = JSON.stringify(blocks.filter((b) => !NON_REQUEST_BLOCK_TYPES.has(b?.type)))
   const found = new Set<string>()
   const re = new RegExp(PLACEHOLDER_RE.source, 'g')
   let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) found.add(m[1].trim())
+  while ((m = re.exec(text)) !== null) {
+    const token = m[1].trim()
+    if (!token || declaredBinds.has(token) || token.startsWith('process.') || token.startsWith('$')) continue
+    found.add(token)
+  }
   return found
 }
 
+/** `env`, when given, is the fully-resolved variable map a served tool's
+ *  real calls will use — only planServedTools() has one. Without it (a bare
+ *  structural validation), check 2 is skipped. */
 async function validateTools(
   primitives: RunnerPrimitives,
   projectRoot: string,
   tools: ToolDef[],
+  env?: Record<string, string>,
 ): Promise<{ validTools: ToolDef[]; issues: ToolValidationIssue[] }> {
   const issues: ToolValidationIssue[] = []
   const excluded = new Set<ToolDef>()
@@ -305,14 +369,16 @@ async function validateTools(
       }
     }
 
-    // 2. The reverse: a {{token}} in the request that no param declares.
-    // Same null-skip as #1 — nothing meaningful to extract placeholders
-    // from when the request itself couldn't be resolved.
-    if (sectionText !== null) {
+    // 2. A {{token}} with no param row is how a value meant to stay hidden
+    // from the agent (base URL, API key) is written — it must come from the
+    // server's environment instead. Checked against the env the server will
+    // actually use, not against the params table (#572): flagging every
+    // param-less token used to exclude tools written exactly as documented.
+    if (env && sectionText !== null) {
       const declaredBinds = new Set(tool.params.map((p) => p.binds).filter(Boolean))
-      for (const token of extractPlaceholders(sectionText)) {
-        if (!declaredBinds.has(token)) {
-          flag(tool, 'unresolved-placeholder', `Tool "${tool.name}" request uses "{{${token}}}", which isn't declared as any parameter's "binds" — it can only resolve if it happens to be a real environment variable outside Voiden's knowledge.`)
+      for (const token of extractEnvPlaceholders(sectionText, declaredBinds)) {
+        if (!(token in env)) {
+          flag(tool, 'unresolved-env-variable', `Tool "${tool.name}" request uses "{{${token}}}", which isn't a param and isn't defined in the server's environment. Provide it with --profile [name] --environment <env>, --env <file>, or as a process env var (e.g. .mcp.json's "env" block).`)
         }
       }
     }
@@ -586,7 +652,6 @@ async function planServedTools(
   opts?: { entryCache?: VerifyEntryCache; now?: number },
 ): Promise<ServeDecision[]> {
   const tools = await discoverTools(primitives, extractFn, projectRoot, { activePlugins })
-  const { validTools, issues } = await validateTools(primitives, projectRoot, tools)
   // Same env-resolution rule registerServedTools() already applies for an
   // actually-served tool's real calls (project vars first, so the explicit/
   // process env passed in — e.g. .mcp.json's "env" block — still wins on a
@@ -599,6 +664,7 @@ async function planServedTools(
   // Preview Serve panel never had this gap, since it verifies through the
   // editor's live active-environment pipeline instead of a bare process env.
   const resolvedEnv: Record<string, string> = { ...loadProjectEnvironmentVars(projectRoot), ...env }
+  const { validTools, issues } = await validateTools(primitives, projectRoot, tools, resolvedEnv)
   const statuses = await verifyTools(primitives, validTools, { env: resolvedEnv, activePlugins, entryCache: opts?.entryCache, now: opts?.now, projectRoot })
   return [...decideExcluded(issues), ...decideServing(statuses)]
 }
@@ -657,6 +723,72 @@ function buildInputSchema(tool: ToolDef): Record<string, ZodTypeAny> {
   return Object.fromEntries(tool.params.map((p) => [p.name, zodForParam(p)]))
 }
 
+// ─── Tool chaining hints ────────────────────────────────────────────────────
+
+/** Runtime variable names a section sets — via a runtime-variables block
+ *  (every storage format extractRuntimeVarRows() in voiden-runner accepts)
+ *  or a script's voiden.variables.set('name', ...). */
+function capturedVarNames(blocks: any[]): Set<string> {
+  const names = new Set<string>()
+  for (const block of blocks) {
+    if (block?.type !== 'runtime-variables') continue
+    if (Array.isArray(block.attrs?.rows)) {
+      for (const r of block.attrs.rows) if (r?.key && r.enabled !== false) names.add(String(r.key).trim())
+      continue
+    }
+    const table = block.content?.find((n: any) => n.type === 'table')
+    if (Array.isArray(table?.rows)) {
+      for (const r of table.rows) if (r?.attrs?.disabled !== true && r?.row?.[0]) names.add(String(r.row[0]).trim())
+      continue
+    }
+    for (const tr of table?.content ?? []) {
+      if (tr.type !== 'tableRow' || tr.attrs?.disabled === true) continue
+      const key = tr.content?.[0]?.content?.[0]?.content?.[0]?.text
+      if (key) names.add(String(key).trim())
+    }
+  }
+  const setRe = /variables\.set\(\s*['"]([^'"]+)['"]/g
+  for (const m of JSON.stringify(blocks).matchAll(setRe)) names.add(m[1])
+  return names
+}
+
+/** For each runtime variable a failed call was missing, the served tools
+ *  that set it — read on the error path only, so a successful call never
+ *  pays for re-parsing every served tool's file. */
+async function findCapturingTools(servedTools: ToolDef[], varNames: string[], projectRoot: string): Promise<Map<string, string[]>> {
+  const byVar = new Map<string, string[]>(varNames.map((v) => [v, []]))
+  for (const t of servedTools) {
+    try {
+      const { filePath, sectionLabel } = resolveRequestLocation(t, projectRoot)
+      const sections = await parseVoidFileSections(readFileSync(filePath, 'utf-8'))
+      const section = sections.length === 1 ? sections[0] : sections.find((s) => s.label === sectionLabel)
+      if (!section) continue
+      const names = capturedVarNames(section.blocks)
+      for (const v of varNames) if (names.has(v)) byVar.get(v)!.push(t.name)
+    } catch {
+      // Unreadable file — same tool would already be excluded at plan time.
+    }
+  }
+  return byVar
+}
+
+const UNRESOLVED_RUNTIME_RE = /unresolved runtime variable\(s\): ([^\n]*?)\. Capture/
+
+async function chainingHint(tool: ToolDef, result: any, servedTools: ToolDef[], projectRoot: string): Promise<string | undefined> {
+  const match = JSON.stringify(result).match(UNRESOLVED_RUNTIME_RE)
+  if (!match) return undefined
+  const missing = [...match[1].matchAll(/`process\.([^`]+)`/g)].map((m) => m[1])
+  if (missing.length === 0) return undefined
+  const capturers = await findCapturingTools(servedTools.filter((t) => t !== tool), missing, projectRoot)
+  const lines = missing.map((v) => {
+    const tools = capturers.get(v) ?? []
+    return tools.length > 0
+      ? `- "${v}" isn't set yet in this session. Call ${tools.map((n) => `"${n}"`).join(' or ')} first — it captures "${v}" from its response.`
+      : `- "${v}" isn't set yet in this session, and no served tool captures it.`
+  })
+  return `Tool "${tool.name}" needs runtime variable(s) that an earlier tool call must set:\n${lines.join('\n')}`
+}
+
 function buildToolHandler(
   primitives: RunnerPrimitives,
   tool: ToolDef,
@@ -664,6 +796,7 @@ function buildToolHandler(
   runtimeVars: Record<string, any>,
   activePlugins: string[],
   projectRoot: string,
+  servedTools: ToolDef[],
 ) {
   return async (agentArgs: Record<string, any>) => {
     const env: Record<string, string> = { ...baseEnv }
@@ -680,9 +813,15 @@ function buildToolHandler(
     }
     // A request that ran but failed (network error, unresolved variable, non-2xx/3xx)
     // still returns its full result as content, but flagged so the MCP client
-    // doesn't present it as a normal successful call.
+    // doesn't present it as a normal successful call. A failure caused by a
+    // {{process.*}} value no earlier call in this session has captured yet
+    // gets a leading hint naming the tool(s) that capture it.
+    const hint = result.success === false ? await chainingHint(tool, result, servedTools, projectRoot) : undefined
     return {
-      content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+      content: [
+        ...(hint ? [{ type: 'text' as const, text: hint }] : []),
+        { type: 'text' as const, text: JSON.stringify(result, null, 2) },
+      ],
       ...(result.success === false ? { isError: true } : {}),
     }
   }
@@ -706,6 +845,7 @@ function registerStaticTools(
   commitSha: string | undefined,
   projectRoot: string,
 ): void {
+  const servedTools = decisions.filter((d) => d.served && d.status).map((d) => d.tool)
   for (const d of decisions) {
     if (!d.served || !d.status) continue
     const { tool, status } = d
@@ -727,7 +867,7 @@ function registerStaticTools(
           },
         },
       },
-      buildToolHandler(primitives, tool, env, runtimeVars, activePlugins, projectRoot),
+      buildToolHandler(primitives, tool, env, runtimeVars, activePlugins, projectRoot, servedTools),
     )
   }
 }
@@ -801,7 +941,7 @@ function registerDynamicTools(
           isError: true,
         }
       }
-      const handler = buildToolHandler(primitives, found.tool, env, runtimeVars, activePlugins, projectRoot)
+      const handler = buildToolHandler(primitives, found.tool, env, runtimeVars, activePlugins, projectRoot, [...served.values()].map((s) => s.tool))
       return handler(args ?? {})
     },
   )

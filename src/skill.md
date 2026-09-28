@@ -36,7 +36,7 @@ content:
 |---|---|
 | `name` | Agent-facing tool identifier. Stable — renaming breaks any agent already relying on it. Must be unique across every tool served in a project (see "Load-time validation"). |
 | `title` | Optional human-readable display name. Not read by the agent. |
-| `description` | The single highest-leverage field — what the agent reads to decide whether to call this. Reuse prose you've already written near the request rather than writing it fresh. |
+| `description` | The single highest-leverage field — what the agent reads to decide whether to call this. Reuse prose you've already written near the request rather than writing it fresh. If the request uses a `{{process.*}}` runtime variable another tool captures, say so here (e.g. "Call `create_order` first — this uses the `order_id` it returns"): it's the only way the agent learns the order before calling. |
 | `annotations` | `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` — maps directly onto MCP's own tool `annotations` shape, byte-for-byte. Advisory only, not enforced by any client. |
 | `requestUid` | Best-effort link to the sibling request block's `uid`, auto-filled at insert time. Informational only — running/verifying the tool happens by `(filePath, sectionLabel)`, not this uid. |
 
@@ -54,13 +54,9 @@ Child of `tool`. One row per agent-callable input, stored as `attrs.rows` (not a
         type: string
         required: true
         description: "Email address for the new customer. Must be unique."
-        source: agent
-      - name: api_key
-        binds: stripe_key
-        type: string
-        required: true
-        source: environment
 ```
+
+Every row is agent-facing — part of the tool's callable input schema. A value that must stay hidden from the agent (an API key, a base URL) gets **no row at all**: leave it as a plain `{{ENV_VAR}}` (or `{{process.*}}`) in the request, and it resolves from the environment exactly like any other `.void` request. Never add a row for a secret — the agent would see and fill it.
 
 | Field | Notes |
 |---|---|
@@ -69,7 +65,7 @@ Child of `tool`. One row per agent-callable input, stored as `attrs.rows` (not a
 | `type` | `string` \| `number` \| `integer` \| `boolean` \| `object` \| `array` — becomes the actual JSON-schema type in the tool's callable input schema. |
 | `required` | Boolean. |
 | `description` | Explains this specific input to the agent. |
-| `source` | `agent` (the AI supplies it, becomes part of the callable input schema) or `environment` (resolves server-side from the MCP server process's own environment — e.g. set in `.mcp.json`'s `env` block — and is **never** exposed to or fillable by the agent). **Defaults to `environment` when omitted** — fail closed, so a credential can't leak just because someone forgot to flag a param. |
+| `testValue` | What verification substitutes for this param (no agent is present then). |
 
 ### toolverifies — Verification Policy
 
@@ -121,8 +117,8 @@ Three states, not a boolean — computed by `verifyTools()`, always fresh, never
 
 Before verification even runs, `voiden-runner tool verify` / `@voiden/mcp-server --check` structurally validate every discovered tool and **exclude** (not just warn about) any with a broken contract — different from "failing," which means the proof ran and didn't pass:
 
-- an `agent`-sourced param's `binds` value has no matching `{{token}}` anywhere in the request it decorates;
-- a `{{token}}` in the request that no param declares (it can only resolve if it happens to be a real environment variable outside Voiden's knowledge);
+- a param's `binds` value has no matching `{{token}}` anywhere in the request it decorates;
+- a `{{token}}` with no param row that isn't defined in the server's environment (`--profile`/`--environment`, `--env`, process env, or the project's env files when there's exactly one environment) — `{{process.*}}` and `{{$...}}` tokens are skipped;
 - a `verifies` row pointing at a section that doesn't exist;
 - two tools sharing the same `name` (both are excluded, not just the second one found);
 - a `readOnlyHint: true` tool whose request actually uses `POST`/`PUT`/`PATCH`/`DELETE`.
@@ -186,7 +182,6 @@ content:
           type: string
           required: true
           description: "Email address for the new customer."
-          source: agent
   - type: toolverifies
     attrs:
       uid: "uid"
