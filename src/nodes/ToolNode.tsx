@@ -16,6 +16,8 @@ import { FilePickerCell, SectionLabelCell, UNSET_SECTION } from "../components/R
 import { getSectionBlocksAtPos, getSectionBlocksByLabel } from "../lib/toolBlocks";
 import { useToolCapabilityProvider } from "@/core/tools/toolCapabilityRegistry";
 import type { ToolParamDef } from "../lib/toolBlocks";
+import { resolveToolBlock } from "../lib/toolBlocks";
+import { calculateAgentReadinessScore, getReadinessSuggestion } from "../lib/readiness";
 
 const fieldLabelClass = "text-xs text-comment font-medium uppercase tracking-wide shrink-0";
 const inputClass =
@@ -95,6 +97,12 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     const { name, title, description, annotations = {}, requestFilePath, requestSectionLabel } = props.node.attrs;
     const [autoPopulateError, setAutoPopulateError] = useState<string | null>(null);
     const provider = useToolCapabilityProvider();
+
+    // agent readiness function calls
+
+    const tool = resolveToolBlock([props.node.toJSON()]);
+    const readinessScore = calculateAgentReadinessScore(tool);
+    const readinessSuggestion = getReadinessSuggestion(tool);
 
     const setAttr = (key: string, value: any) => props.updateAttributes({ [key]: value });
     const setAnnotation = (key: string, value: boolean) =>
@@ -190,6 +198,22 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
             importedDocumentId={props.node.attrs.importedFrom}
             blockType="tool"
           />
+          <div className={rowClass}>
+            <span className={fieldLabelClass} style={{ width: 90 }}>Agent readiness</span>
+            <div
+              className="flex-1 h-2 overflow-hidden rounded border border-border bg-editor">
+              <div className="h-full bg-accent" style={{ width: `${readinessScore}%` }} />
+            </div>
+            <span className="w-10 text-right text-xs text-comment font-mono">{readinessScore}%</span>
+          </div>
+          {readinessSuggestion && (
+            <div className={rowClass}>
+              <div className={fieldLabelClass} style={{ width: 90 }}>Suggestion</div>
+              <div className="flex-1 text-xs text-comment">
+                {readinessSuggestion}
+              </div>
+            </div>
+          )}
 
           <div className={rowClass}>
             <span className={fieldLabelClass} style={{ width: 90 }}>Name</span>
