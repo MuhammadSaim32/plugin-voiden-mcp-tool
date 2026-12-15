@@ -1,6 +1,7 @@
 import type { ToolBlockConfig } from "./toolBlocks";
 
 const UNSET_SECTION = "__unset__";
+const TOOL_NAME_REGEX = /^[A-Za-z0-9_.-]{1,128}$/;
 
 function isValidSectionLabel(value: unknown): boolean {
   return typeof value === "string"
@@ -8,127 +9,169 @@ function isValidSectionLabel(value: unknown): boolean {
     && (value === "" || value.trim().length > 0);
 }
 
-export function calculateAgentReadinessScore(tool: ToolBlockConfig | null): number {
-  if (!tool) return 0;
+type AgentReadinessResult = {
+  score: number;
+  suggestion: string | null;
+};
+
+export function calculateAgentReadiness(
+  tool: ToolBlockConfig | null,
+  tokens: string[] = [],
+  sameSectionRequest: boolean = false,
+): AgentReadinessResult {
+  if (!tool) {
+    return { score: 0, suggestion: null };
+  }
 
   let score = 0;
+  let suggestion: string | null = null;
 
-  if (typeof tool?.name === "string" && tool.name.trim().length >= 8) {
-    score += 10;
-  }
+  // Tool name
+  const validName =
+    typeof tool.name === "string" &&
+    TOOL_NAME_REGEX.test(tool.name);
 
-  if (typeof tool?.title === "string" && tool.title.trim().length >= 8) {
-    score += 10;
-  }
-
-  if (typeof tool?.description === "string" && tool.description.trim().length >= 30) {
-    score += 10;
-  }
-
-  const hasRequestSection = typeof tool?.requestSectionLabel === "string";
-  const hasRequestFile = typeof tool?.requestFilePath === "string" && tool.requestFilePath.trim().length > 0;
-
-  if (hasRequestSection || hasRequestFile) {
-    score += 20;
-  }
-
-  const annotationEntries = tool?.annotations ? Object.entries(tool.annotations) : [];
-  const hasMoreThanZeroAnnotation = annotationEntries.length > 0;
-  const hasSelectedAnnotation = annotationEntries.some(([, value]) => value === true);
-
-  if (hasMoreThanZeroAnnotation && hasSelectedAnnotation) {
-    score += 10;
-  }
-
-  const params = tool?.params;
-
-  if (!params || params.length === 0) {
+  if (validName) {
     score += 20;
   } else {
+    suggestion ??= "Enter a valid MCP tool name (1–128 characters; letters, numbers, _, ., or -).";
+  }
+
+  // Tool description
+  const validDescription =
+    typeof tool.description === "string" &&
+    tool.description.trim().length >= 30;
+
+  if (validDescription) {
+    score += 20;
+  } else {
+    suggestion ??= "Description should have at least 30 characters.";
+  }
+
+  // Request binding
+  const hasRequestSection =
+    typeof tool.requestSectionLabel === "string";
+
+  const hasRequestFile =
+    typeof tool.requestFilePath === "string" &&
+    tool.requestFilePath.trim().length > 0;
+
+  const hasRequest =
+    hasRequestSection || hasRequestFile || sameSectionRequest;
+
+  if (hasRequest) {
+    score += 20;
+  } else {
+    suggestion ??= "There is no request in this section.";
+  }
+
+  // Annotation consistency
+  if (
+    tool.annotations?.readOnlyHint &&
+    tool.annotations?.destructiveHint
+  ) {
+    suggestion ??= "Read-only and Destructive conflict. Choose only one.";
+  }
+
+  // Parameters
+  const params = tool.params;
+
+  if (!tokens || tokens.length === 0) {
+    score += 20;
+  } else if (params && params.length > 0) {
+    const seenBinds = new Set<string>();
+
     const qualityScores = params.map((param) => {
       let quality = 0;
 
-      if (param.name.trim().length > 0) quality += 25;
-      if (param.binds.trim().length > 0) quality += 30;
-      if ((param.description || "").trim().length >= 15) quality += 25;
-      if ((param.testValue || "").trim().length > 0) quality += 20;
+      const validParamName = param.name.trim().length > 0;
+      if (validParamName) {
+        quality += 25;
+      } else {
+        suggestion ??= "Add a parameter name.";
+      }
+
+      const bind = param.binds.trim();
+      const validBind = bind.length > 0 && tokens.includes(bind);
+      const uniqueBind = !seenBinds.has(bind);
+
+      if (validBind && uniqueBind) {
+        quality += 30;
+      }
+
+      if (!bind) {
+        suggestion ??= "Add a binding for this parameter.";
+      } else if (!validBind) {
+        suggestion ??= `Binding "{{${bind}}}" is not in the request.`;
+      } else if (!uniqueBind) {
+        suggestion ??= `More than one parameter uses "{{${bind}}}".`;
+      }
+
+      if (bind) {
+        seenBinds.add(bind);
+      }
+
+      const validParamDescription =
+        (param.description || "").trim().length >= 15;
+
+      if (validParamDescription) {
+        quality += 25;
+      } else {
+        suggestion ??= "Add a useful description for this parameter.";
+      }
+
+      const validTestValue =
+        (param.testValue || "").trim().length > 0;
+
+      if (validTestValue) {
+        quality += 20;
+      } else {
+        suggestion ??= "Add a test value for this parameter.";
+      }
 
       return quality;
     });
 
-    const averageQuality = qualityScores.reduce((sum, value) => sum + value, 0) / params.length;
+    const averageQuality =
+      qualityScores.reduce((sum, value) => sum + value, 0) /
+      tokens.length;
+
     score += Math.floor((averageQuality / 100) * 20);
+  } else {
+    suggestion ??= "Add parameters for the request placeholders.";
   }
 
-  const verifies = tool?.verifies;
+  // Verification requests
+  const verifies = tool.verifies;
 
   if (verifies && verifies.length > 0) {
     const qualityScores = verifies.map((entry) => {
-      let quality = 0;
+      const hasFilePath =
+        typeof entry.filePath === "string" &&
+        entry.filePath.trim().length > 0;
 
-      const hasFilePath = typeof entry.filePath === "string" && entry.filePath.trim().length > 0;
-      const hasSectionLabel = isValidSectionLabel(entry.sectionLabel);
+      const hasSectionLabel =
+        isValidSectionLabel(entry.sectionLabel);
 
-      if (hasFilePath || hasSectionLabel) quality += 100;
+      const validVerification = hasFilePath || hasSectionLabel;
 
-      return quality;
+      if (validVerification) {
+        return 100;
+      }
+
+      suggestion ??= "Select a verification file or section.";
+      return 0;
     });
 
     const averageQuality = qualityScores.reduce((sum, value) => sum + value, 0) / verifies.length;
+
     score += Math.floor((averageQuality / 100) * 20);
+  } else {
+    suggestion ??= "Add at least one verification request.";
   }
 
-  return score;
-}
-
-export function getReadinessSuggestion(tool: ToolBlockConfig | null): string | null {
-    if (!tool) return null;
-
-  if (typeof tool?.name !== "string" || tool.name.trim().length < 8) {
-    return "Name should have at least 8 characters.";
-  }
-
-  if (typeof tool.title !== "string" || tool.title.trim().length < 8) {
-    return "Title should have at least 8 characters.";
-  }
-
-  if (typeof tool.description !== "string" || tool.description.trim().length < 30) {
-    return "Description should have at least 30 characters.";
-  }
-
-  const hasRequestSection = typeof tool?.requestSectionLabel === "string";
-  const hasRequestFile = typeof tool.requestFilePath === "string" && tool.requestFilePath.trim().length > 0;
-  if (!hasRequestSection && !hasRequestFile) {
-    return "Select a request file or section for this tool.";
-  }
-
-  const annotationEntries = tool.annotations ? Object.entries(tool.annotations) : [];
-  const hasMoreThanZeroAnnotation = annotationEntries.length > 0;
-  const hasSelectedAnnotation = annotationEntries.some(([, value]) => value === true);
-  if (!hasMoreThanZeroAnnotation || !hasSelectedAnnotation) {
-    return "Select at least one tool annotation.";
-  }
-
-  const params = tool.params;
-  if (params && params.length > 0) {
-    for (const param of params) {
-      if (param.name.trim().length < 1) return "Add a parameter name.";
-      if (param.binds.trim().length < 1) return "Add a binding for this parameter.";
-      if ((param.description || "").trim().length < 15) return "Add a useful description for this parameter.";
-      if (!(param.testValue || "").trim()) return "Add a test value for this parameter.";
-    }
-  }
-
-  const verifies = tool.verifies;
-  if (!verifies || verifies.length === 0) {
-    return "Add at least one verification request.";
-  }
-
-  for (const entry of verifies) {
-    if (!(typeof entry.filePath === "string" && entry.filePath.trim()) && !isValidSectionLabel(entry.sectionLabel)) {
-      return "Select a verification file or section.";
-    }
-  }
-
-  return null;
+  return {
+    score,
+    suggestion,
+  };
 }

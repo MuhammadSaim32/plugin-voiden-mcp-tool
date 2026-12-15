@@ -8,7 +8,7 @@
  * directly in its own header — simple scalars, not worth extra block types.
  */
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { mergeAttributes, Node } from "@tiptap/core";
 import { NodeViewContent, ReactNodeViewRenderer } from "@tiptap/react";
 import { Wand2 } from "lucide-react";
@@ -17,7 +17,7 @@ import { getSectionBlocksAtPos, getSectionBlocksByLabel } from "../lib/toolBlock
 import { useToolCapabilityProvider } from "@/core/tools/toolCapabilityRegistry";
 import type { ToolParamDef } from "../lib/toolBlocks";
 import { resolveToolBlock } from "../lib/toolBlocks";
-import { calculateAgentReadinessScore, getReadinessSuggestion } from "../lib/readiness";
+import { calculateAgentReadiness } from "../lib/readiness";
 
 const fieldLabelClass = "text-xs text-comment font-medium uppercase tracking-wide shrink-0";
 const inputClass =
@@ -40,6 +40,12 @@ function extractPlaceholders(text: string): string[] {
   }
   return found;
 }
+
+type RequestContext = {
+  blocks: any[] | null;
+  tokens: string[];
+  sameSectionRequest: boolean;
+} | null;
 
 // Header/query/path param tables a `{{token}}` might live in — each is a
 // real TipTap table (Key/Value/optional Description columns), same schema
@@ -97,12 +103,7 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     const { name, title, description, annotations = {}, requestFilePath, requestSectionLabel } = props.node.attrs;
     const [autoPopulateError, setAutoPopulateError] = useState<string | null>(null);
     const provider = useToolCapabilityProvider();
-
-    // agent readiness function calls
-
-    const tool = resolveToolBlock([props.node.toJSON()]);
-    const readinessScore = calculateAgentReadinessScore(tool);
-    const readinessSuggestion = getReadinessSuggestion(tool);
+    const [requestdata, setRequestData] = useState<RequestContext>(null)
 
     const setAttr = (key: string, value: any) => props.updateAttributes({ [key]: value });
     const setAnnotation = (key: string, value: boolean) =>
@@ -114,6 +115,36 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     // section) — see toolBlocks.ts's ToolBlockConfig for the full contract.
     const isBound = requestSectionLabel !== null && requestSectionLabel !== undefined;
     const sectionValue = isBound ? requestSectionLabel : UNSET_SECTION;
+
+    useEffect(() => {
+      let cancelled = false;
+
+      async function getData() {
+        const data = await getRequestData();
+        if (!cancelled) setRequestData(data);
+      }
+
+      const handleEditorUpdate = () => {
+        void getData();
+      };
+
+      props.editor.on("update", handleEditorUpdate);
+      void getData();
+
+      return () => {
+        cancelled = true;
+        props.editor.off("update", handleEditorUpdate);
+      };
+    }, [props.editor, props.getPos, provider, requestFilePath, requestSectionLabel]);
+
+    const tool = resolveToolBlock([props.node.toJSON()]);
+    const readinessScore = calculateAgentReadiness(
+      tool,
+      requestdata?.tokens ?? [],
+      requestdata?.sameSectionRequest ?? false,
+    );
+
+  
 
     const setBoundSection = (v: string) => {
       if (v === UNSET_SECTION) {
@@ -154,35 +185,52 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
       editor.view.dispatch(editor.view.state.tr.setNodeMarkup(childPos, undefined, { ...childNode.attrs, rows: nextRows }));
     };
 
+    async function getRequestData(): Promise<RequestContext> {
+      let blocks: any[] | null = null;
+      let tokens: string[] = [];
+      let sameSectionRequest = false;
+
+      if (isBound && requestFilePath) {
+        // Cross-file — that file may not be open in any editor tab, so
+        // this goes through the tool-capability provider (reads from
+        // disk) instead of a live editor doc.
+        blocks = provider ? await provider.getSectionBlocks(requestFilePath, requestSectionLabel, props.editor?.storage?.source) : null;
+
+      } else if (isBound) {
+        // Bound to a different section of THIS SAME file — no I/O
+        // needed, read straight from the live editor doc by label.
+        blocks = getSectionBlocksByLabel(props.editor.state.doc, requestSectionLabel);
+
+
+      } else {
+        const toolPos = typeof props.getPos === "function" ? props.getPos() : undefined;
+        if (toolPos != null) blocks = getSectionBlocksAtPos(props.editor.state.doc, toolPos);
+
+        sameSectionRequest = blocks != null && blocks.some((block) =>
+          ["request", "gqlquery", "mcp-connection", "socket-request"].includes(block.type))
+        tokens = extractPlaceholders(JSON.stringify(blocks));
+      }
+
+      return {
+        blocks,
+        tokens,
+        sameSectionRequest
+      }
+    }
     const handleAutoPopulate = async () => {
       setAutoPopulateError(null);
       try {
-        let blocks: any[] | null = null;
-        if (isBound && requestFilePath) {
-          // Cross-file — that file may not be open in any editor tab, so
-          // this goes through the tool-capability provider (reads from
-          // disk) instead of a live editor doc.
-          blocks = provider ? await provider.getSectionBlocks(requestFilePath, requestSectionLabel, props.editor?.storage?.source) : null;
-        } else if (isBound) {
-          // Bound to a different section of THIS SAME file — no I/O
-          // needed, read straight from the live editor doc by label.
-          blocks = getSectionBlocksByLabel(props.editor.state.doc, requestSectionLabel);
-        } else {
-          const toolPos = typeof props.getPos === "function" ? props.getPos() : undefined;
-          if (toolPos != null) blocks = getSectionBlocksAtPos(props.editor.state.doc, toolPos);
-        }
-
-        if (!blocks) {
+        const data = requestdata
+        if (!data || !data.blocks) {
           setAutoPopulateError("Could not read the bound request — check the file/section picked above.");
-          return;
+          return null;
         }
 
-        const tokens = extractPlaceholders(JSON.stringify(blocks));
-        if (tokens.length === 0) {
+        if (!data || data?.tokens.length == 0) {
           setAutoPopulateError("No {{placeholders}} found in that request — nothing to add.");
           return;
         }
-        mergeIntoToolParams(tokens, collectTableParamDescriptions(blocks));
+        mergeIntoToolParams(data.tokens, collectTableParamDescriptions(data.blocks));
       } catch (err: any) {
         setAutoPopulateError(err?.message ?? "Auto-populate failed.");
       }
@@ -202,15 +250,15 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
             <span className={fieldLabelClass} style={{ width: 90 }}>Agent readiness</span>
             <div
               className="flex-1 h-2 overflow-hidden rounded border border-border bg-editor">
-              <div className="h-full bg-accent" style={{ width: `${readinessScore}%` }} />
+              <div className="h-full bg-accent" style={{ width: `${readinessScore?.score}%` }} />
             </div>
-            <span className="w-10 text-right text-xs text-comment font-mono">{readinessScore}%</span>
+            <span className="w-10 text-right text-xs text-comment font-mono">{readinessScore?.score}%</span>
           </div>
-          {readinessSuggestion && (
+          {readinessScore?.suggestion && (
             <div className={rowClass}>
               <div className={fieldLabelClass} style={{ width: 90 }}>Suggestion</div>
               <div className="flex-1 text-xs text-comment">
-                {readinessSuggestion}
+                {readinessScore?.suggestion}
               </div>
             </div>
           )}
