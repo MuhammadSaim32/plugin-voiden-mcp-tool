@@ -17,7 +17,7 @@ type AgentReadinessResult = {
 export function calculateAgentReadiness(
   tool: ToolBlockConfig | null,
   tokens: string[] = [],
-  sameSectionRequest: boolean = false,
+  hasRequestInSelectedSection: boolean = false,
 ): AgentReadinessResult {
   if (!tool) {
     return { score: 0, suggestion: null };
@@ -48,23 +48,21 @@ export function calculateAgentReadiness(
     suggestion ??= "Description should have at least 30 characters.";
   }
 
-  // Request binding
-  const hasRequestSection =
-    typeof tool.requestSectionLabel === "string";
-
-  const hasRequestFile =
-    typeof tool.requestFilePath === "string" &&
-    tool.requestFilePath.trim().length > 0;
-
-  const hasRequest =
-    hasRequestSection || hasRequestFile || sameSectionRequest;
-
-  if (hasRequest) {
+  if (hasRequestInSelectedSection) {
     score += 20;
-  } else {
+  } else if (
+    tool.requestSectionLabel === undefined &&
+    tool.requestFilePath === undefined
+  ) {
     suggestion ??= "There is no request in this section.";
+  } else if (
+    tool.requestFilePath === undefined &&
+    tool.requestSectionLabel?.trim() === ""
+  ) {
+    suggestion ??= "No request was found in the unlabeled first section of this file.";
+  } else {
+    suggestion ??= "No request was found in the selected section or file.";
   }
-
   // Annotation consistency
   if (
     tool.annotations?.readOnlyHint &&
@@ -77,18 +75,34 @@ export function calculateAgentReadiness(
   const params = tool.params;
 
   if (!tokens || tokens.length === 0) {
-    score += 20;
+    if (params && params.length > 0) {
+      suggestion ??=
+        "Parameters are defined, but no {{placeholders}} were found in the request. Add placeholders or remove the unused parameters.";
+    } else if (hasRequestInSelectedSection) {
+      score += 20;
+    }
   } else if (params && params.length > 0) {
     const seenBinds = new Set<string>();
+    const seenNames = new Set<string>();
 
     const qualityScores = params.map((param) => {
       let quality = 0;
 
-      const validParamName = param.name.trim().length > 0;
-      if (validParamName) {
+      const name = param.name.trim();
+      const validParamName = name.length > 0;
+      const normalizedName = name.toLowerCase();
+      const uniqueName = !seenNames.has(normalizedName);
+
+      if (validParamName && uniqueName) {
         quality += 25;
-      } else {
+      } else if (!validParamName) {
         suggestion ??= "Add a parameter name.";
+      } else {
+        suggestion ??= `More than one parameter uses the name "${name}".`;
+      }
+      
+      if (validParamName) {
+        seenNames.add(normalizedName);
       }
 
       const bind = param.binds.trim();
@@ -134,7 +148,7 @@ export function calculateAgentReadiness(
 
     const averageQuality =
       qualityScores.reduce((sum, value) => sum + value, 0) /
-      tokens.length;
+      params.length;
 
     score += Math.floor((averageQuality / 100) * 20);
   } else {

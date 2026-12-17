@@ -44,7 +44,7 @@ function extractPlaceholders(text: string): string[] {
 type RequestContext = {
   blocks: any[] | null;
   tokens: string[];
-  sameSectionRequest: boolean;
+  hasRequestInSelectedSection: boolean;
 } | null;
 
 // Header/query/path param tables a `{{token}}` might live in — each is a
@@ -118,6 +118,7 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
 
     useEffect(() => {
       let cancelled = false;
+      let timeoutId: ReturnType<typeof setTimeout>;
 
       async function getData() {
         const data = await getRequestData();
@@ -125,7 +126,10 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
       }
 
       const handleEditorUpdate = () => {
-        void getData();
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => {
+          void getData();
+        }, 500);
       };
 
       props.editor.on("update", handleEditorUpdate);
@@ -133,6 +137,7 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
 
       return () => {
         cancelled = true;
+        clearTimeout(timeoutId);
         props.editor.off("update", handleEditorUpdate);
       };
     }, [props.editor, props.getPos, provider, requestFilePath, requestSectionLabel]);
@@ -141,11 +146,8 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     const readinessScore = calculateAgentReadiness(
       tool,
       requestdata?.tokens ?? [],
-      requestdata?.sameSectionRequest ?? false,
+      requestdata?.hasRequestInSelectedSection ?? false,
     );
-
-  
-
     const setBoundSection = (v: string) => {
       if (v === UNSET_SECTION) {
         props.updateAttributes({ requestFilePath: "", requestSectionLabel: null });
@@ -188,33 +190,30 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     async function getRequestData(): Promise<RequestContext> {
       let blocks: any[] | null = null;
       let tokens: string[] = [];
-      let sameSectionRequest = false;
+      let hasRequestInSelectedSection = false;
 
       if (isBound && requestFilePath) {
         // Cross-file — that file may not be open in any editor tab, so
         // this goes through the tool-capability provider (reads from
         // disk) instead of a live editor doc.
         blocks = provider ? await provider.getSectionBlocks(requestFilePath, requestSectionLabel, props.editor?.storage?.source) : null;
-
       } else if (isBound) {
         // Bound to a different section of THIS SAME file — no I/O
         // needed, read straight from the live editor doc by label.
         blocks = getSectionBlocksByLabel(props.editor.state.doc, requestSectionLabel);
-
-
       } else {
         const toolPos = typeof props.getPos === "function" ? props.getPos() : undefined;
         if (toolPos != null) blocks = getSectionBlocksAtPos(props.editor.state.doc, toolPos);
-
-        sameSectionRequest = blocks != null && blocks.some((block) =>
-          ["request", "gqlquery", "mcp-connection", "socket-request"].includes(block.type))
-        tokens = extractPlaceholders(JSON.stringify(blocks));
+       
       }
 
+      tokens = extractPlaceholders(JSON.stringify(blocks));
+       hasRequestInSelectedSection = blocks != null && blocks.some((block) =>
+          ["request", "gqlquery", "mcp-connection", "socket-request"].includes(block.type))
       return {
         blocks,
         tokens,
-        sameSectionRequest
+        hasRequestInSelectedSection
       }
     }
     const handleAutoPopulate = async () => {
