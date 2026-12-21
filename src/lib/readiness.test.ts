@@ -133,4 +133,21 @@ describe("calculateAgentReadiness", () => {
     expect(result.score).toBe(80);
     expect(result.suggestion).toBe("Add at least one verification request.");
   });
+
+  it("gives full points to a request whose placeholders are left to the environment", () => {
+    // No param row is how a value stays hidden from the agent (base URL, API key).
+    const result = calculateAgentReadiness(validTool(), ["BASE_URL", "API_KEY"], true);
+
+    expect(result.score).toBe(100);
+    expect(result.suggestion).toBe(
+      "If the agent should fill in {{BASE_URL}}, add it as a parameter. Values from your environment don't need one.",
+    );
+  });
+
+  it("does not ask for parameters for runtime and generated values", () => {
+    expect(calculateAgentReadiness(validTool(), ["process.token", "$faker.name"], true)).toEqual({
+      score: 100,
+      suggestion: null,
+    });
+  });
 });

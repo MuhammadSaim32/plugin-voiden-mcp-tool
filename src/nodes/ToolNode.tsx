@@ -121,7 +121,8 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
       let timeoutId: ReturnType<typeof setTimeout>;
 
       async function getData() {
-        const data = await getRequestData();
+        // If the bound file can't be read, the score shows that no request was found.
+        const data = await getRequestData().catch(() => null);
         if (!cancelled) setRequestData(data);
       }
 
@@ -219,13 +220,15 @@ export const createToolNode = (NodeViewWrapper: any, RequestBlockHeader: any) =>
     const handleAutoPopulate = async () => {
       setAutoPopulateError(null);
       try {
-        const data = requestdata
-        if (!data || !data.blocks) {
+        // Read again: the bound file may have changed since the score was last worked out.
+        const data = await getRequestData();
+        setRequestData(data);
+        if (!data?.blocks) {
           setAutoPopulateError("Could not read the bound request — check the file/section picked above.");
-          return null;
+          return;
         }
 
-        if (!data || data?.tokens.length == 0) {
+        if (data.tokens.length === 0) {
           setAutoPopulateError("No {{placeholders}} found in that request — nothing to add.");
           return;
         }

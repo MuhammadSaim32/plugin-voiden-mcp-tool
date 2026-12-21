@@ -74,14 +74,22 @@ export function calculateAgentReadiness(
   // Parameters
   const params = tool.params;
 
-  if (!tokens || tokens.length === 0) {
-    if (params && params.length > 0) {
-      suggestion ??=
-        "Parameters are defined, but no {{placeholders}} were found in the request. Add placeholders or remove the unused parameters.";
-    } else if (hasRequestInSelectedSection) {
+  // A placeholder without a parameter is valid: that is how a value the environment fills in
+  // (base URL, API key) stays hidden from the agent. So it costs no points, only a hint.
+  let parameterHint: string | null = null;
+
+  if (!params || params.length === 0) {
+    if (hasRequestInSelectedSection) {
       score += 20;
+      const token = tokens.find((t) => !t.startsWith("process.") && !t.startsWith("$"));
+      if (token) {
+        parameterHint = `If the agent should fill in {{${token}}}, add it as a parameter. Values from your environment don't need one.`;
+      }
     }
-  } else if (params && params.length > 0) {
+  } else if (tokens.length === 0) {
+    suggestion ??=
+      "Parameters are defined, but no {{placeholders}} were found in the request. Add placeholders or remove the unused parameters.";
+  } else {
     const seenBinds = new Set<string>();
     const seenNames = new Set<string>();
 
@@ -151,8 +159,6 @@ export function calculateAgentReadiness(
       params.length;
 
     score += Math.floor((averageQuality / 100) * 20);
-  } else {
-    suggestion ??= "Add parameters for the request placeholders.";
   }
 
   // Verification requests
@@ -186,6 +192,6 @@ export function calculateAgentReadiness(
 
   return {
     score,
-    suggestion,
+    suggestion: suggestion ?? parameterHint,
   };
 }
