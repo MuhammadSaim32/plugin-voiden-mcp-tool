@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.2.0",
+    "date": "21/12/2026",
+    "title": "Agent Readiness Score",
+    "changes": {
+      "Added": [
+        "The tool block shows an agent readiness score and suggests what to fix next — contributed by [@MuhammadSaim32](https://github.com/MuhammadSaim32)"
+      ]
+    }
+  },
+  {
     "version": "v0.1.6",
     "date": "21/12/2026",
     "title": "Fix: Chained Tool Hint",
