@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.1.6",
+    "date": "21/12/2026",
+    "title": "Fix: Chained Tool Hint",
+    "changes": {
+      "Fixed": [
+        "The hint for a tool called too early now names the right tool when its script uses double quotes."
+      ]
+    }
+  },
+  {
     "version": "v0.1.5",
     "date": "28/09/2026",
     "title": "Fix: Published Tools Crashing or Being Excluded",
